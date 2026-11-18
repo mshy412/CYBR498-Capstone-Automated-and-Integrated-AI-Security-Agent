@@ -45,6 +45,8 @@ ai-security-agent/
 ├── .env                          # api key, db and gmail credentials (not in git)
 ├── .venv/                        # python virtual environment (not in git)
 ├── reports/                      # generated reports, root-only (not in git)
+├── deploy.sh                     # one-command install and hardening
+├── requirements.txt              # python packages
 ├── week2_database/
 │   ├── populate.sql              # creates the tables
 │   └── seed_data.sql             # adds the server as the first endpoint
@@ -65,6 +67,28 @@ ai-security-agent/
 - An Anthropic API key from the [Claude Console](https://console.anthropic.com), with credit loaded
 - A Gmail account with 2-Step Verification and an [app password](https://myaccount.google.com/apppasswords)
 - Outbound access to `smtp.gmail.com` on port 465
+
+## Quick deploy
+
+On a fresh Ubuntu server, from your normal user (not root):
+```bash
+git clone https://github.com/mshy412/CYBR498-Capstone-Automated-and-Integrated-AI-Security-Agent.git
+cd CYBR498-Capstone-Automated-and-Integrated-AI-Security-Agent
+sudo ./deploy.sh
+```
+`deploy.sh` installs everything to `/opt/ai-security-agent`, owned by root:
+- packages, the Python environment, and ClamAV signatures
+- the MySQL database, with an app user that can only read and write data
+- `.env`, asking for the API key and Gmail app password the first time (hidden as you type)
+- root-only permissions, log rotation, and the nightly and weekly schedule in `/etc/cron.d/ai-security-agent`
+- server hardening: automatic security updates, the firewall (SSH allowed first), SSH lockdown, and fail2ban
+
+It's safe to run again after a `git pull`. It keeps the existing `.env`, database, and reports. Then run the first report:
+```bash
+sudo /opt/ai-security-agent/.venv/bin/python /opt/ai-security-agent/week6_clamav_email/initial_scan_demo.py initial
+```
+
+The manual steps below do the same thing by hand.
 
 ## Setup
 
@@ -167,6 +191,9 @@ sudo tail -n 30 /var/log/ai-agent.log
 - `scheduled_scan.sh` uses `umask 077` and a lock file, so new files are private and two scans never run at once.
 - The prompt tells the AI never to recommend deleting data, disabling security tools, or opening ports, to always allow SSH before enabling the firewall, and to ignore virtual BIOS dates.
 - Nothing is sent to managers until a human approves it.
+- Any ClamAV detection sets the risk to High (one file) or Critical (more than one). The code enforces this even if the AI rates it lower.
+- The deployed copy in `/opt/ai-security-agent` is owned by root, so a normal user can't change the code that root runs on a schedule.
+- The database user can only read and write rows, not create or drop tables.
 
 ## Testing
 
@@ -183,11 +210,19 @@ s.quit()
 EOF
 ```
 
-**ClamAV detection:** put the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (a harmless file every antivirus flags) in `/tmp` and run a weekly scan:
+**ClamAV detection:** make a harmless test file and a custom signature that flags it:
 ```bash
-sudo .venv/bin/python week6_clamav_email/initial_scan_demo.py weekly
+mkdir -p ~/malware-test
+printf 'Harmless capstone test file.\nCAPSTONE-AI-AGENT-HARMLESS-TEST-FILE-7F3A9C\n' > ~/malware-test/capstone_test_file.txt
+hex=$(printf '%s' 'CAPSTONE-AI-AGENT-HARMLESS-TEST-FILE-7F3A9C' | od -An -tx1 | tr -d ' \n')
+echo "Capstone.Test.HarmlessMarker:0:*:$hex" | sudo tee /var/lib/clamav/capstone.ndb
+clamscan -i ~/malware-test/
+sudo /opt/ai-security-agent/.venv/bin/python /opt/ai-security-agent/week6_clamav_email/initial_scan_demo.py initial
 ```
-The technical report should list it, and the summary should only say the virus scan found a suspicious file.
+One flagged file makes the report **High** risk, and two or more make it **Critical**. The technical report lists the file and detection name, and the summary only says a suspicious file was found. Clean up afterward:
+```bash
+rm -r ~/malware-test && sudo rm /var/lib/clamav/capstone.ndb
+```
 
 ## Adding more hosts
 

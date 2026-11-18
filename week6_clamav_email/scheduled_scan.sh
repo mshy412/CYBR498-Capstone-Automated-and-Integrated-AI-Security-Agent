@@ -2,7 +2,8 @@
 # runs the scan from cron
 
 type=${1:-nightly}
-project=/home/capstone/ai-security-agent
+# project folder is one level up from this script
+project=$(cd "$(dirname "$0")/.." && pwd)
 log=/var/log/ai-agent.log
 
 # new files only readable by root
@@ -16,5 +17,5 @@ if ! flock -n 9; then
 fi
 
 echo "$(date) starting $type" >> $log
-$project/.venv/bin/python $project/week6_clamav_email/initial_scan_demo.py $type >> $log 2>&1 < /dev/null
+"$project/.venv/bin/python" "$project/week6_clamav_email/initial_scan_demo.py" "$type" >> $log 2>&1 < /dev/null
 echo "$(date) done $type" >> $log

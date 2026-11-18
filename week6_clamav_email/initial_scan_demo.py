@@ -13,7 +13,8 @@ import anthropic
 import pymysql
 from dotenv import load_dotenv
 
-project = "/home/capstone/ai-security-agent"
+# project folder is one level up from this script, so it works wherever it's installed
+project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(project, ".env"))
 
 model = "claude-haiku-4-5-20251001"
@@ -35,6 +36,7 @@ PART 1 is the technical report for the security analysts, in markdown with exact
 3 to 5 sentences.
 ## Risk Level
 One word (Low, Medium, High, or Critical) and one sentence explaining why.
+If ClamAV found one infected file, the Risk Level must be High. If it found more than one, it must be Critical.
 ## Findings
 Each finding with what it is, why it matters, and the evidence from the data.
 ## Malware Scan (ClamAV)
@@ -126,6 +128,31 @@ def split_report(text):
         return text.strip(), None
     technical, summary = text.split(marker, 1)
     return technical.strip(), scrub_summary(summary)
+
+
+def required_risk(scan):
+    # 1 infected file = High, more than 1 = Critical
+    found = re.search(r"Infected files:\s*(\d+)", scan)
+    infected = int(found.group(1)) if found else 0
+    if infected > 1:
+        return infected, "Critical"
+    if infected == 1:
+        return infected, "High"
+    return 0, None
+
+
+def enforce_risk(technical, level):
+    # the ai doesnt always follow the rule, so raise the level in code if it came back too low
+    if not level:
+        return technical
+    ranks = ["low", "medium", "high", "critical"]
+
+    def fix(match):
+        if ranks.index(match.group(2).lower()) < ranks.index(level.lower()):
+            return match.group(1) + level + match.group(3)
+        return match.group(0)
+
+    return re.sub(r"(## Risk Level\s*\n[\s*]*)(Low|Medium|High|Critical)(\**)", fix, technical, count=1, flags=re.I)
 
 
 def get_emails(query):
@@ -245,6 +272,9 @@ def main():
 
     print(f"starting {mode} scan at {datetime.now():%Y-%m-%d %H:%M}\n")
     scan = redact(run_checks(mode))[:max_chars]
+    infected, level = required_risk(scan)
+    if level:
+        scan += f"\n=== required risk level ===\nClamAV found {infected} infected file(s), so the Risk Level must be {level}.\n"
 
     print("\nsending to claude...")
     start = time.time()
@@ -262,6 +292,7 @@ def main():
     print(f"got report in {time.time() - start:.1f} seconds\n")
 
     technical, summary = split_report(response.content[0].text)
+    technical = enforce_risk(technical, level)
     date = f"{datetime.now():%B %d, %Y}"
 
     print("===== TECHNICAL REPORT (analysts) =====\n")
