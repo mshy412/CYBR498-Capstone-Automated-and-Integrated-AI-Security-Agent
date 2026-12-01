@@ -1,4 +1,5 @@
 import glob
+import html
 import os
 import re
 import smtplib
@@ -184,7 +185,91 @@ def save_file(name, text):
     return path
 
 
-def send_email(subject, body, recipients):
+risk_colors = {"low": "#1e7b34", "medium": "#b26a00", "high": "#c2410c", "critical": "#b91c1c"}
+
+
+def find_risk(text):
+    # risk level section in the technical report, first mention in the summary
+    section = re.search(r"## Risk Level\s*\n[\s*]*(Low|Medium|High|Critical)", text, re.I)
+    found = section or re.search(r"\b(Low|Medium|High|Critical)\b", text, re.I)
+    return found.group(1).capitalize() if found else None
+
+
+def inline(text):
+    # escape first so nothing the ai writes can turn into real html
+    text = html.escape(text)
+    text = re.sub(r"`([^`]+)`", r'<code style="background:#eef1f8;padding:1px 5px;border-radius:4px;font-family:Consolas,Menlo,monospace;font-size:13px;">\1</code>', text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    return text
+
+
+def to_html(markdown):
+    # just the markdown the reports use: headings, lists, bold, code, code blocks
+    out, list_tag, code = [], None, None
+    for line in markdown.splitlines():
+        if line.strip().startswith("```"):
+            if code is None:
+                code = []
+            else:
+                out.append('<pre style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:6px;'
+                           'font-family:Consolas,Menlo,monospace;font-size:13px;white-space:pre-wrap;margin:8px 0 14px;">'
+                           + html.escape("\n".join(code)) + "</pre>")
+                code = None
+            continue
+        if code is not None:
+            code.append(line)
+            continue
+        item = re.match(r"\s*(?:[-*]|(\d+)[.)])\s+(.*)", line)
+        tag = ("ol" if item.group(1) else "ul") if item else None
+        if list_tag and tag != list_tag:
+            out.append(f"</{list_tag}>")
+            list_tag = None
+        if item:
+            if not list_tag:
+                out.append(f'<{tag} style="margin:6px 0 14px;padding-left:22px;">')
+                list_tag = tag
+            out.append(f'<li style="margin:0 0 6px;">{inline(item.group(2))}</li>')
+        elif line.startswith("#"):
+            out.append('<h2 style="font-size:17px;color:#002060;margin:22px 0 8px;padding-bottom:4px;border-bottom:2px solid #e3e7f3;">'
+                       + inline(line.lstrip("#").strip()) + "</h2>")
+        elif line.strip():
+            out.append(f'<p style="margin:0 0 12px;">{inline(line.strip())}</p>')
+    if list_tag:
+        out.append(f"</{list_tag}>")
+    if code is not None:
+        out.append("<pre>" + html.escape("\n".join(code)) + "</pre>")
+    return "\n".join(out)
+
+
+def build_html(title, body, audience, note):
+    level = find_risk(body)
+    badge = ""
+    if level:
+        badge = (f'<span style="display:inline-block;background:{risk_colors[level.lower()]};color:#ffffff;'
+                 f'font-weight:bold;font-size:13px;padding:5px 12px;border-radius:14px;">Risk Level: {level}</span>')
+    return f"""<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background:#f2f4f8;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f4f8;padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;background:#ffffff;border-radius:10px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:15px;line-height:1.55;">
+<tr><td style="background:#011893;padding:18px 26px;">
+<div style="color:#c7d2fe;font-size:12px;letter-spacing:1px;text-transform:uppercase;">AI Security Agent &middot; {html.escape(audience)}</div>
+<div style="color:#ffffff;font-size:21px;font-weight:bold;margin-top:4px;">{html.escape(title)}</div>
+</td></tr>
+<tr><td style="padding:20px 26px 6px;">{badge}</td></tr>
+<tr><td style="padding:6px 26px 18px;">
+{to_html(body)}
+</td></tr>
+<tr><td style="background:#f8fafc;border-top:1px solid #e5e7eb;padding:14px 26px;color:#6b7280;font-size:12px;">
+{html.escape(note)}
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body></html>"""
+
+
+def send_email(subject, body, recipients, html_body=None):
     user = os.getenv("GMAIL_USER")
     password = os.getenv("GMAIL_APP_PASSWORD")
     if not user or not password:
@@ -200,7 +285,10 @@ def send_email(subject, body, recipients):
     msg["To"] = user
     # bcc so recipients cant see each other
     msg["Bcc"] = ", ".join(recipients)
+    # plain text stays as the fallback, html is what most mail apps show
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     # encrypted from the start, certificate checked
     context = ssl.create_default_context()
@@ -226,7 +314,10 @@ def send_summary(path):
     report_type = os.path.basename(path).split("_")[2]
     with open(path) as f:
         summary = f.read()
-    sent = send_email(f"{report_type.capitalize()} Security Summary - {datetime.now():%B %d, %Y}", summary, get_everyone())
+    title = f"{report_type.capitalize()} Security Summary"
+    page = build_html(f"{title} - {datetime.now():%B %d, %Y}", summary, "Everyone",
+                      "Reviewed and approved by a security analyst before it was sent. Written by Claude Haiku 4.5 from this server's scan.")
+    sent = send_email(f"{title} - {datetime.now():%B %d, %Y}", summary, get_everyone(), page)
     if sent:
         os.rename(path, path.replace("pending_summary_", "sent_summary_"))
     return sent
@@ -310,17 +401,19 @@ def main():
 
     analysts = get_emails("SELECT staff_email FROM security_analysts")
     subject = f"[Security Analysts] {mode.capitalize()} Technical Security Report - {date}"
+    page = build_html(f"{mode.capitalize()} Technical Security Report - {date}", technical, "Security Analysts",
+                      "Written by Claude Haiku 4.5 from this server's scan. Double check the Notes for Reviewer before acting on anything.")
 
     if not interactive:
         # cron run, analysts review the technical report themselves
-        send_email(subject, technical, analysts)
+        send_email(subject, technical, analysts, page)
         if pending:
             print("summary is waiting for an analyst to approve it with send-summary")
         return
 
     # human in the loop, nothing goes out without a yes
     if input(f"\nemail the technical report to {len(analysts)} analyst(s)? (y/n): ").strip().lower() == "y":
-        send_email(subject, technical, analysts)
+        send_email(subject, technical, analysts, page)
     if pending and input("email the summary to all analysts and managers? (y/n): ").strip().lower() == "y":
         send_summary(pending)
 

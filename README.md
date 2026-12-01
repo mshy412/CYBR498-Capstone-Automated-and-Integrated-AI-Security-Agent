@@ -19,7 +19,7 @@ The AI security agent scans a Linux server, uses the Anthropic API to turn the r
    - **Technical report** for security analysts: findings, risk level, ClamAV results, and fix commands
    - **Summary** for everyone: plain English, one line on the virus scan, no file paths, commands, or IPs
 4. Recipients come from MySQL: `security_analysts` gets both emails, and `managers_higher_ups` gets the summary only. Managers are optional. If none are listed, the summary goes to analysts only.
-5. Reports are saved to `reports/` (root-only) and emailed through Gmail over an encrypted connection.
+5. Reports are saved to `reports/` (root-only) and emailed through Gmail over an encrypted connection as formatted HTML emails with a color-coded risk level. A plain-text copy is included for mail apps that don't show HTML.
 
 | Report  | When                          | ClamAV | Logs checked  |
 |---------|-------------------------------|--------|---------------|
@@ -186,6 +186,7 @@ sudo tail -n 30 /var/log/ai-agent.log
 - The API key, database password, and Gmail app password live only in `.env` (`chmod 600`), which is excluded from git.
 - Usernames and MAC addresses are redacted before anything is sent to the API, and each run sends at most 60,000 characters.
 - Email is sent over TLS on port 465 with Gmail's certificate verified. Recipients are BCC'd so they can't see each other.
+- The AI's report text is HTML-escaped before it goes into the email, so nothing in a report can inject links or scripts.
 - ClamAV details (file paths, detection names) go to security analysts only. A code-level filter strips them from the summary even if the AI includes them.
 - Reports, the log, and the `reports/` folder are root-only (`600` / `700`).
 - `scheduled_scan.sh` uses `umask 077` and a lock file, so new files are private and two scans never run at once.
