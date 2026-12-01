@@ -64,7 +64,9 @@ Rules for both parts:
 - Never recommend commands that delete data, disable security tools, or open new ports.
 - If ClamAV found infected files, recommend quarantining them for review, not deleting them.
 - If ClamAV is not installed or the scan failed, say so in Notes for Reviewer.
-- Values like [user] and [mac] were redacted on purpose. Do not try to guess them."""
+- Values like [user] and [mac] were redacted on purpose. Do not try to guess them, and never put them in PART 2.
+  In PART 2, call the machine "this server".
+- Do not write the labels PART 1 or PART 2, and do not add --- divider lines."""
 
 
 def get_checks(report_type):
@@ -111,11 +113,24 @@ def redact(text):
     return text
 
 
+levels = ("low", "medium", "high", "critical")
+
+
+def strip_labels(text):
+    # the ai sometimes repeats the PART 1 / PART 2 labels or adds --- dividers
+    keep = [line for line in text.splitlines()
+            if not re.match(r"^\s*(-{3,}|\**\s*PART\s*[12]\b.*)\s*$", line, re.I)]
+    return "\n".join(keep).strip()
+
+
 def scrub_summary(summary):
     # plain english scan result is fine, technical clamav details stay with analysts
     keep = []
-    for line in summary.splitlines():
+    for line in strip_labels(summary).splitlines():
         if re.search(r"clamav|clamscan", line, re.I):
+            continue
+        # redacted names mean nothing to a manager
+        if re.search(r"\[(user|mac)\]", line, re.I):
             continue
         if re.search(r"(^|\s)/\S+", line) or re.search(r"\b[A-Z][a-z]+\.[A-Z][A-Za-z]+\.\S+", line):
             continue
@@ -128,7 +143,7 @@ def split_report(text):
     if marker not in text:
         return text.strip(), None
     technical, summary = text.split(marker, 1)
-    return technical.strip(), scrub_summary(summary)
+    return strip_labels(technical), scrub_summary(summary)
 
 
 def required_risk(scan):
@@ -189,9 +204,11 @@ risk_colors = {"low": "#1e7b34", "medium": "#b26a00", "high": "#c2410c", "critic
 
 
 def find_risk(text):
-    # risk level section in the technical report, first mention in the summary
-    section = re.search(r"## Risk Level\s*\n[\s*]*(Low|Medium|High|Critical)", text, re.I)
-    found = section or re.search(r"\b(Low|Medium|High|Critical)\b", text, re.I)
+    # only trust the Risk Level section, or a word right next to "risk" like "low risk"
+    # a loose match once read "Critical services" as a Critical risk level
+    found = (re.search(r"## Risk Level\s*\n[\s*]*(Low|Medium|High|Critical)\b", text, re.I)
+             or re.search(r"\b(Low|Medium|High|Critical)[\s-]+risk\b", text, re.I)
+             or re.search(r"\brisk(?:\s+level)?\s*(?:is|of|:)?\s*\**\s*(Low|Medium|High|Critical)\b", text, re.I))
     return found.group(1).capitalize() if found else None
 
 
@@ -232,7 +249,7 @@ def to_html(markdown):
         elif line.startswith("#"):
             out.append('<h2 style="font-size:17px;color:#002060;margin:22px 0 8px;padding-bottom:4px;border-bottom:2px solid #e3e7f3;">'
                        + inline(line.lstrip("#").strip()) + "</h2>")
-        elif line.strip():
+        elif line.strip() and not re.match(r"^\s*-{3,}\s*$", line):
             out.append(f'<p style="margin:0 0 12px;">{inline(line.strip())}</p>')
     if list_tag:
         out.append(f"</{list_tag}>")
@@ -241,8 +258,8 @@ def to_html(markdown):
     return "\n".join(out)
 
 
-def build_html(title, body, audience, note):
-    level = find_risk(body)
+def build_html(title, body, audience, note, level=None):
+    level = level or find_risk(body)
     badge = ""
     if level:
         badge = (f'<span style="display:inline-block;background:{risk_colors[level.lower()]};color:#ffffff;'
@@ -310,13 +327,17 @@ def get_everyone():
 
 
 def send_summary(path):
-    # report type is in the file name
-    report_type = os.path.basename(path).split("_")[2]
+    # report type and risk level are in the file name
+    parts = os.path.basename(path).split("_")
+    report_type = parts[2]
+    level = parts[3].capitalize() if parts[3] in levels else None
     with open(path) as f:
-        summary = f.read()
+        # cleaned again so summaries saved before this fix are cleaned too
+        summary = scrub_summary(f.read())
     title = f"{report_type.capitalize()} Security Summary"
     page = build_html(f"{title} - {datetime.now():%B %d, %Y}", summary, "Everyone",
-                      "Reviewed and approved by a security analyst before it was sent. Written by Claude Haiku 4.5 from this server's scan.")
+                      "Reviewed and approved by a security analyst before it was sent. Written by Claude Haiku 4.5 from this server's scan.",
+                      level)
     sent = send_email(f"{title} - {datetime.now():%B %d, %Y}", summary, get_everyone(), page)
     if sent:
         os.rename(path, path.replace("pending_summary_", "sent_summary_"))
@@ -394,7 +415,9 @@ def main():
     if summary:
         print("\n===== SUMMARY (everyone) =====\n")
         print(summary)
-        pending = save_file(f"pending_summary_{mode}", summary)
+        # the summary gets the same risk level as the technical report
+        risk = find_risk(technical)
+        pending = save_file(f"pending_summary_{mode}" + (f"_{risk.lower()}" if risk else ""), summary)
         print(f"\nsaved to {pending}")
     else:
         print("\nno summary came back, only the analysts will get an email")
